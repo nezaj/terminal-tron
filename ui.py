@@ -10,7 +10,7 @@ import curses
 import os
 from dataclasses import dataclass, field
 
-from game import decode
+from game import MAX_PLAYERS, decode
 
 # 6-color palette, paired by index. curses color, name.
 _PALETTE = [
@@ -86,9 +86,16 @@ def _big_lines(text: str) -> list[str]:
 
 # Each logical cell renders CELL_W chars wide so cells are ~square on screen
 # (terminal cells are ~twice as tall as wide). Trail = solid block, head = bright.
+#
+# Non-ASCII terminals fill a cell with CELL_W spaces drawn in REVERSE video, so the
+# cell's *background* becomes the rider color. This is font-independent: it renders
+# solid on any terminal, including ones whose font lacks the █ block glyph (which
+# otherwise shows as a ? / diamond .notdef on some TUIs). TRON_ASCII=1 instead uses
+# literal glyphs (handy for clean text dumps and the render tests).
 CELL_W = 2
-TRAIL_CELL = ("##" if _ASCII else "██")
-HEAD_CELL = ("@@" if _ASCII else "██")
+TRAIL_CELL = "##" if _ASCII else " " * CELL_W
+HEAD_CELL = "@@" if _ASCII else " " * CELL_W
+_BLOCK = 0 if _ASCII else curses.A_REVERSE  # OR into a cell's attr for a solid fill
 
 
 @dataclass
@@ -264,16 +271,15 @@ def _status_line(view: View) -> str:
     return ""
 
 
-def _overlay_big(stdscr, view: View, top: int, left: int, text: str,
-                 attr: int, sub: str | None = None) -> None:
-    """Center marquee text (and an optional one-line subtitle) over the arena."""
-    lines = _big_lines(text)
-    w = max(len(ln) for ln in lines)
-    arena_w = view.width * CELL_W
-    y0 = top + 1 + max(0, (view.height - 5) // 2 - 1)
-    x0 = left + 1 + max(0, (arena_w - w) // 2)
+def _draw_big(stdscr, y0: int, x0: int, lines: list[str], attr: int) -> None:
+    """Draw marquee `lines` (from _big_lines) with font-independent 'on' pixels.
+
+    Only the letter strokes are drawn (gaps left so the grid shows through). Each
+    stroke run is a reverse-video space (background = the color) in normal mode, or
+    the literal glyph under TRON_ASCII — same trick as the arena cells, so the
+    marquee never depends on the █ block glyph either.
+    """
     for i, ln in enumerate(lines):
-        # Draw only the letter strokes (skip the gaps) so the grid shows through.
         j = 0
         while j < len(ln):
             if ln[j] == " ":
@@ -282,8 +288,20 @@ def _overlay_big(stdscr, view: View, top: int, left: int, text: str,
             k = j
             while k < len(ln) and ln[k] != " ":
                 k += 1
-            _safe(stdscr, y0 + i, x0 + j, ln[j:k], attr)
+            run = ln[j:k]
+            _safe(stdscr, y0 + i, x0 + j, run if _ASCII else " " * len(run), attr | _BLOCK)
             j = k
+
+
+def _overlay_big(stdscr, view: View, top: int, left: int, text: str,
+                 attr: int, sub: str | None = None) -> None:
+    """Center marquee text (and an optional one-line subtitle) over the arena."""
+    lines = _big_lines(text)
+    w = max(len(ln) for ln in lines)
+    arena_w = view.width * CELL_W
+    y0 = top + 1 + max(0, (view.height - 5) // 2 - 1)
+    x0 = left + 1 + max(0, (arena_w - w) // 2)
+    _draw_big(stdscr, y0, x0, lines, attr)
     if sub:
         sx = left + 1 + max(0, (arena_w - len(sub)) // 2)
         _safe(stdscr, y0 + 6, sx, sub, curses.A_BOLD)
@@ -318,14 +336,14 @@ def draw_arena(stdscr, view: View) -> None:
     # once the splash ends the board comes back at full brightness to study.
     fade = curses.A_DIM if (view.status == "finished" and view.splash) else 0
     for c in view.cycles:
-        attr = color(c.color_idx) | fade
+        attr = color(c.color_idx) | fade | _BLOCK
         for cell in c.trail:
             x, y = decode(cell, view.width)
             _safe(stdscr, oy + y, ox + x * CELL_W, TRAIL_CELL, attr)
     for c in view.cycles:
         if c.alive:
             _safe(stdscr, oy + c.y, ox + c.x * CELL_W, HEAD_CELL,
-                  color(c.color_idx, bold=True))
+                  color(c.color_idx, bold=True) | _BLOCK)
 
     # Marquee overlays: giant 3·2·1 / GO! during launch, the verdict on finish.
     if view.countdown is not None:
@@ -353,19 +371,20 @@ def draw_lobby(stdscr, view: View, code: str, is_host: bool) -> None:
     _safe(stdscr, row, 2, TAGLINE, color(0) | curses.A_DIM)
     row += 2
 
-    # The game code in a marquee box — the one thing a host needs to share.
-    tl, tr, bl, br, hz, vt = (
-        ("+", "+", "+", "+", "-", "|") if _ASCII else ("╔", "╗", "╚", "╝", "═", "║")
-    )
-    mid = f"  CODE  {code}  "
-    _safe(stdscr, row, 2, tl + hz * len(mid) + tr, color(0))
-    _safe(stdscr, row + 1, 2, vt + mid + vt, color(0))
-    _safe(stdscr, row + 1, 3 + 8, code, curses.A_BOLD)
-    _safe(stdscr, row + 2, 2, bl + hz * len(mid) + br, color(0))
-    _safe(stdscr, row + 3, 2, "Share it — friends join with this code.", curses.A_DIM)
-    row += 5
+    # Codes are gone — challengers find this game in the join list. Just tell the
+    # host their game is live and let them watch the lobby fill.
+    if is_host:
+        _safe(stdscr, row, 2, "YOUR GAME IS LIVE ON THE GRID", color(0, bold=True))
+        _safe(stdscr, row + 1, 2, "A challenger can join it from the games list.",
+              curses.A_DIM)
+    else:
+        _safe(stdscr, row, 2, "YOU'RE IN THE LOBBY", color(0, bold=True))
+        _safe(stdscr, row + 1, 2, "Waiting for the host to start the match.",
+              curses.A_DIM)
+    row += 3
 
-    _safe(stdscr, row, 2, f"RIDERS ON THE GRID ({len(view.cycles)}/6)", curses.A_BOLD)
+    _safe(stdscr, row, 2, f"RIDERS ON THE GRID ({len(view.cycles)}/{MAX_PLAYERS})",
+          curses.A_BOLD)
     for i, c in enumerate(view.cycles):
         host_tag = "  (host)" if i == 0 else ""
         _safe(stdscr, row + 1 + i, 4, f"{DOT} {c.name}{host_tag}",
@@ -375,9 +394,9 @@ def draw_lobby(stdscr, view: View, code: str, is_host: bool) -> None:
     if is_host:
         ready = len(view.cycles) >= 2
         msg = (
-            "▶ Press ENTER to launch the race."
+            "▶ Press ENTER to start the match."
             if ready
-            else "Waiting for at least one more rider…"
+            else "Waiting for a challenger to join…"
         )
         if _ASCII:
             msg = msg.replace("▶", ">")
@@ -418,8 +437,7 @@ def _big_centered(stdscr, row: int, text: str, attr: int) -> int:
     width = max((len(ln) for ln in lines), default=0)
     cols = stdscr.getmaxyx()[1]
     x0 = max(0, (cols - width) // 2)
-    for i, ln in enumerate(lines):
-        _safe(stdscr, row + i, x0, ln, attr)
+    _draw_big(stdscr, row, x0, lines, attr)
     return row + len(lines)
 
 

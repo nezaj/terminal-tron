@@ -13,7 +13,7 @@ from dataclasses import dataclass, field
 
 WIDTH = 38  # each cell renders 2 chars wide (square cells) → ~80 columns
 HEIGHT = 18
-MAX_PLAYERS = 6
+MAX_PLAYERS = 2  # a match is strictly 1v1 (the lobby fills at 2 and starts)
 COUNTDOWN_MS = 3000
 MATCH_WINS = 3  # round wins needed to take a multiplayer match (first to 3)
 

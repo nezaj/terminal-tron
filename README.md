@@ -23,17 +23,18 @@ A menu offers **(s)ingle-player** — the campaign — or **(m)ultiplayer**.
 - Fully local — no InstantDB, no `.env` needed. Jump straight in with
   `uv run python campaign.py`.
 
-### Multiplayer
+### Multiplayer (1v1)
 
-- **Create** a game to get a 4-char code; share it.
-- Friends run the same command and **join** with the code.
-- Host presses **Enter** to start (needs ≥2 riders).
+- **Create** a game — it appears in the games list for others to find.
+- A challenger picks **(j)oin** and chooses your game from the **list** (no codes).
+- Host presses **Enter** to start once the challenger is in (matches are 2-player).
 - Steer with **arrow keys** or **WASD**. Don't hit walls, trails, or yourself.
 - Last rider alive wins the **round**; a **match is first to 3 round wins**. Rounds
   auto-advance (result → countdown → next round) and the running tally shows in the
   roster. A draw round scores nobody and replays.
 - When the match is decided, the host presses **R** for a new match.
-- Press **Q** any time to leave the game and return to the create/join menu.
+- Press **Q** any time to leave (the host leaving ends the game and clears it from the
+  list).
 
 Set `TRON_ASCII=1` if your terminal doesn't render block/unicode glyphs.
 Needs a terminal at least **80×24** (cells render 2 chars wide so they look

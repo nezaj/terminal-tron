@@ -25,6 +25,7 @@ from game import (
     DIRS,
     HEIGHT,
     MATCH_WINS,
+    MAX_PLAYERS,
     OPPOSITE,
     SPEEDS,
     WIDTH,
@@ -488,27 +489,59 @@ def _prompt(msg: str, default: str = "", interrupt: str | None = None) -> str:
 
 
 def _join_flow(db, name: str):
-    """Prompt for a code and join, retrying on bad codes. None = go back to menu."""
+    """Show a live list of open games and join the picked one. None = back to menu."""
     while True:
-        code = _prompt("  Game code (blank to go back): ").upper()
-        if not code:
-            return None
         try:
-            gid, pid = netdb.join_game(db, code, name)
-        except ValueError as e:
-            print(f"\n  {e}  Try another code.\n")
+            games = netdb.open_games(db)
+        except Exception as e:
+            print(f"\n  Couldn't fetch the games list: {e}  Try again.\n")
+            return None
+        joinable = [g for g in games if len(g.get("players", [])) < MAX_PLAYERS]
+
+        if not joinable:
+            choice = _prompt(
+                "\n  No open games right now. (r)efresh or (b)ack? [r/b]: ",
+                "b", interrupt="b",
+            ).lower()
+            if choice.startswith("r"):
+                continue
+            return None
+
+        print("\n  Open games waiting for a challenger:")
+        for i, g in enumerate(joinable, 1):
+            ps = sorted(g.get("players", []), key=lambda p: p["joinedAt"])
+            host = ps[0]["name"] if ps else "?"
+            print(f"    {i}. {host}'s game   ({len(ps)}/{MAX_PLAYERS})")
+        choice = _prompt(
+            "  Pick a number to join, (r)efresh, or (b)ack: ", "b", interrupt="b",
+        ).lower()
+        if choice.startswith("r"):
             continue
+        if choice.startswith("b") or not choice:
+            return None
+        if not choice.isdigit() or not (1 <= int(choice) <= len(joinable)):
+            print("\n  Please enter a number from the list.\n")
+            continue
+
+        g = joinable[int(choice) - 1]
+        ps = sorted(g.get("players", []), key=lambda p: p["joinedAt"])
+        host = ps[0]["name"] if ps else "the host"
+        try:
+            gid, pid = netdb.join_game(db, g["code"], name)
+        except ValueError as e:
+            print(f"\n  {e}  Pick another.\n")
+            continue  # raced — re-list
         except Exception as e:
             print(f"\n  Couldn't reach the server: {e}  Try again.\n")
             continue
-        print(f"\n  Joined game {code}. Entering the grid…")
-        return gid, pid, code, False
+        print(f"\n  Joined {host}'s game. Entering the grid…")
+        return gid, pid, g["code"], False
 
 
 def _menu(db, name: str):
     """Create/join menu with retries. Returns (gid, pid, code, is_host); None = back."""
     while True:
-        choice = _prompt("  (c)reate a game, (j)oin one, or (q) back to the menu? [c/j/q]: ",
+        choice = _prompt("  (c)reate a game, (j)oin from the list, or (q) back? [c/j/q]: ",
                          "c", interrupt="q").lower()
         if choice.startswith("q"):
             return None
@@ -525,7 +558,7 @@ def _menu(db, name: str):
         except Exception as e:
             print(f"\n  Couldn't create a game: {e}  Try again.\n")
             continue
-        print(f"\n  ⚡ GRID ONLINE.  CODE: {code}  — share it with friends!")
+        print("\n  ⚡ GRID ONLINE — your game is on the list for challengers to join.")
         print("  Opening lobby…")
         return gid, pid, code, True
 
@@ -556,7 +589,15 @@ def _multiplayer(db, name: str) -> None:
             curses.wrapper(run, db, sub, gid, pid, code, is_host)
         finally:
             sub.stop()
-        print(f"\n  Left game {code}.\n")
+            # The host owns the game row; when it leaves, the game is over for
+            # everyone (no host migration), so delete it to keep the join list
+            # clear of orphaned lobbies.
+            if is_host:
+                try:
+                    netdb.delete_game(db, gid)
+                except Exception:
+                    pass
+        print("\n  Left the game.\n")
 
 
 def main() -> None:

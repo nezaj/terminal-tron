@@ -80,6 +80,32 @@ def find_game(db: Instant, code: str) -> dict | None:
     return games[0] if games else None
 
 
+def open_games(db: Instant, limit: int = 20) -> list[dict]:
+    """Joinable games for the lobby list: status 'lobby', newest first, with players.
+
+    The caller filters out full ones (len(players) >= MAX_PLAYERS); we over-fetch a
+    little so a few full/stale rows don't crowd out joinable ones.
+    """
+    res = db.query(
+        {
+            "games": {
+                "$": {
+                    "where": {"status": "lobby"},
+                    "order": {"createdAt": "desc"},
+                    "limit": limit,
+                },
+                "players": {},
+            }
+        }
+    )
+    return res.get("games", [])
+
+
+def delete_game(db: Instant, gid: str) -> None:
+    """Remove a game row (host cleans up its game on exit so the list stays fresh)."""
+    db.transact(db.tx.games[gid].delete())
+
+
 def join_game(db: Instant, code: str, name: str) -> tuple[str, str]:
     """Join an existing lobby. Returns (game_id, player_id). Raises ValueError."""
     game = find_game(db, code.upper())

@@ -11,12 +11,18 @@ touch schema/queries/permissions).
 
 ## TL;DR
 
-- 2–6 players each run a terminal client; one creates a game (gets a 4-char code),
-  others join with it. Steer with arrows/WASD, last cycle alive wins the round.
-  A **match is first to `MATCH_WINS` (3) round wins**: rounds auto-advance (brief
+- **1v1**: two players each run a terminal client. One **creates** a game; the other
+  picks it from the **games list** (no codes to type — codes still exist internally as
+  the subscription handle, but the join flow lists open lobbies by host name). Steer
+  with arrows/WASD, last cycle alive wins the round. `MAX_PLAYERS` is **2** — the lobby
+  fills at two and the host starts.
+- A **match is first to `MATCH_WINS` (3) round wins**: rounds auto-advance (brief
   result → countdown → next round), the running tally shows in the roster, and the
   host presses **R** only for a *new* match once one is decided. A draw round scores
   nobody and replays.
+- The host **owns** the game row and **deletes it on exit** (no host migration — when
+  the host leaves the game is over for everyone), so the join list stays free of
+  orphaned lobbies.
 - **Architecture is symmetric client-authoritative**: every player simulates and
   publishes only its *own* cycle; it renders its own cycle from a local sim (instant,
   stable) and everyone else from what they published. The "host" is just one player
@@ -79,7 +85,7 @@ choose multiplayer; one creates, one joins with the code.
 | File | Role |
 |---|---|
 | `game.py` | **Pure sim primitives** — `Cycle` dataclass, `encode/decode` (cell ↔ int), `spawns`, `step` (multi-cycle, used by tests), `tally_round` (match scoring), `frame_of` (legacy, unused by the loop), constants. No I/O. Unit-tested. |
-| `netdb.py` | InstantDB glue: `Instant` sync client, `create_game/join_game/find_game`, `Subscriber` (background `AsyncInstant.subscribe_query` thread → thread-safe snapshot), `CoalescingWriter` + `game_writer`/`player_writer` factories. |
+| `netdb.py` | InstantDB glue: `Instant` sync client, `create_game/join_game/find_game`, `open_games` (lobby list for the join menu), `delete_game` (host cleanup on exit), `Subscriber` (background `AsyncInstant.subscribe_query` thread → thread-safe snapshot), `CoalescingWriter` + `game_writer`/`player_writer` factories. |
 | `ui.py` | curses rendering + input: `View`/`RCycle`/`Input` dataclasses, `read_input`, `draw_arena`/`draw_lobby`, palette, **double-width cell rendering**. Also the campaign screens (`draw_campaign_title`/`draw_stage_intro`/`draw_stage_result`/`draw_victory`) and two campaign-only `View` overrides (`hud`, `status_text`) that multiplayer never sets. |
 | `tron.py` | **The entry point + multiplayer game loop**: mode menu (`main` — single-player launches `campaign.play()`, multiplayer connects to the DB lazily), create/join flow (`_multiplayer`, `_menu`, `_join_flow`), and the symmetric netcode (`run`, own-cycle sim `_step_me`, opponent smooth-walk `_smooth_other`, result gating). This is where 90% of the interesting logic lives. |
 | `ai.py` | **Campaign AI** (pure, no I/O): board primitives (`safe_moves`, `flood_size`, `voronoi`, alpha-beta `minimax` with a per-tick time budget) + the 5-stage `Bot` ladder (`make_bot`). Unit-tested. |
@@ -179,10 +185,17 @@ player's own published truth more, and interpolate (don't extrapolate) others."
 ## Rendering specifics (subtle — read before touching `ui.py`/render path)
 
 - **Double-width cells.** Terminal cells are ~2× taller than wide, so a logical cell is
-  rendered **2 characters wide** (`CELL_W=2`, `TRAIL_CELL="██"`, `HEAD_CELL="██"` bold).
-  This makes cells ~square so vertical and horizontal trails look equally thick. Cell
-  `(x,y)` → screen `(oy+y, ox + x*CELL_W)`. `WIDTH=38` so `2*38+2 ≈ 80` columns. Needs an
-  **80×24** terminal. Set `TRON_ASCII=1` for `##`/`@@` fallback glyphs.
+  rendered **2 characters wide** (`CELL_W=2`). This makes cells ~square so vertical and
+  horizontal trails look equally thick. Cell `(x,y)` → screen `(oy+y, ox + x*CELL_W)`.
+  `WIDTH=38` so `2*38+2 ≈ 80` columns. Needs an **80×24** terminal.
+- **Font-independent solid cells (don't regress).** A cell is drawn as `CELL_W` **spaces
+  in reverse-video** (`_BLOCK = curses.A_REVERSE`), so the cell *background* becomes the
+  rider color. This renders solid on any terminal — including fonts that lack the `█`
+  (U+2588) block glyph, which otherwise show a `?`/diamond `.notdef` (the original bug).
+  The marquee (countdown/VICTORY/etc.) uses the same trick via `_draw_big` — its "on"
+  pixels are reverse-spaces too. `TRON_ASCII=1` instead draws literal `##`/`@@`/`##`
+  glyphs (used by the render tests and for clean text dumps). Never go back to emitting
+  `█` for the fill — it's the thing that breaks on some TUIs.
 - **Opponent glide (`_smooth_other`).** A player's **trail is the exact path it
   took**, so we render its head by **gliding a fractional index along that trail** at a
   smoothly regulated rate — a tiny control loop, not a per-update stepper. Both machines
@@ -248,7 +261,7 @@ link:    gamePlayers — players.game (one) ↔ games.players (many)
 | `WIDTH`, `HEIGHT` | `game.py` | 38, 18 | Logical arena. WIDTH renders 2× wide → ~80 cols. |
 | `SPEEDS` | `game.py` | `[130,100,75,55,42,33,25]` ms | Tick-rate table; only `SPEEDS[DEFAULT_SPEED]` is used now. |
 | `DEFAULT_SPEED` | `game.py` | 3 (→55 ms, ~18/s) | The (fixed) game speed. |
-| `MAX_PLAYERS` | `game.py` | 6 | Lobby cap. |
+| `MAX_PLAYERS` | `game.py` | 2 | Lobby cap — a match is strictly 1v1. |
 | `COUNTDOWN_MS` | `game.py` | 3000 | Countdown length. |
 | `MATCH_WINS` | `game.py` | 3 | Round wins needed to take a multiplayer match (first to 3). |
 | `RENDER_DT` | `tron.py` | 0.008 | Loop period (~125 Hz). |
@@ -287,8 +300,16 @@ table), see the tops of `campaign.py` and `ai.py`.
   a throwaway Instant app** for any public gist. Override creds via env vars.
 - **Opponents are ~1 network hop in the past** (smooth but slightly behind). Head-on
   collisions with another player can register a touch late.
-- **Host quitting mid-round** freezes the game for others (no host migration). Leaving to the
-  menu (Q) and creating again leaves orphan game rows in the DB (harmless, accumulates).
+- **Host quitting** ends the game for others (no host migration); the host **deletes its
+  game row on exit** (`_multiplayer` finally → `netdb.delete_game`), so orphan lobbies no
+  longer accumulate in the join list. A joiner still in the lobby when the host leaves
+  sees the game vanish (→ "Connecting…") and can press Q. (A SIGKILL'd host skips the
+  finally and leaks one row — rare.)
+- **Disk/memory:** the Python SDK has **no local store** (no SQLite/offline cache; its
+  logger is a no-op) — `netdb` writes only to the InstantDB *cloud* over the network, not
+  to disk. A ~12s play loop opens zero writable files and RSS plateaus (~40 MB). The one
+  cost that grows *within* a round is network egress: each tick re-publishes the full
+  trail (latest-wins coalesced), which resets every round.
 - **Terminal must be ≥ 80×24.** Smaller shows a "too small" message.
 - Curses interactivity can't be unit-tested headlessly; see "Testing".
 
