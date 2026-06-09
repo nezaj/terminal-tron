@@ -1,0 +1,22 @@
+# Secrets — NEVER commit. The admin token bypasses all Instant permissions.
+.env
+.env.*
+!.env.example
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+
+# Tooling / OS
+.DS_Store
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+
+# Note: uv.lock IS committed on purpose (reproducible installs).
+# play.py is a generated artifact with an inlined throwaway-app token; it is the
+# shareable gist deliverable, so it is left tracked — but never inline a real
+# (non-throwaway) app's token into it before committing/sharing.

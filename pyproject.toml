@@ -1,0 +1,12 @@
+[project]
+name = "terminal-tron"
+version = "0.1.0"
+description = "Multiplayer Tron light-cycles in the terminal + a single-player campaign, synced over InstantDB."
+requires-python = ">=3.10"
+dependencies = [
+    "instantdb>=1.0.44",
+    "python-dotenv>=1.0.0",
+]
+
+[tool.uv]
+package = false
