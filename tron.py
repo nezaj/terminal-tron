@@ -45,6 +45,28 @@ def _secs_left(starts_at: int | None) -> int | None:
     return max(0, math.ceil((starts_at - netdb.now_ms()) / 1000))
 
 
+def _joiner_phase(status: str, prev_status: str | None, now: float,
+                  cd_target: float) -> tuple[str, float]:
+    """Joiner's acted-on phase + its local countdown deadline.
+
+    The joiner runs its OWN monotonic countdown (started the frame it first sees
+    `status == "countdown"`) instead of comparing the host's wall-clock `startsAt`
+    against its own clock — so it always sees a full 3-2-1 regardless of clock skew
+    between machines or how slowly the countdown write propagates. It still flips to
+    `playing` the moment the host's `status=playing` actually lands (the `else`),
+    so a late local timer can never run past the real race start.
+
+    Returns (phase, cd_target); `cd_target` is a time.monotonic() stamp.
+    """
+    if status == "countdown":
+        if prev_status != "countdown":
+            cd_target = now + COUNTDOWN_MS / 1000.0
+        phase = "playing" if now >= cd_target else "countdown"
+    else:
+        phase = status
+    return phase, cd_target
+
+
 def _rc_from_players(players: list[dict]) -> list[ui.RCycle]:
     ordered = sorted(players, key=lambda p: p["joinedAt"])
     return [
@@ -177,6 +199,8 @@ def run(stdscr, db, sub, gid: str, pid: str, code: str, is_host: bool) -> None:
     render_t: dict = {}         # per-other last glide-advance timestamp
     render_len: dict = {}       # per-other last seen path length (new-round detect)
     render_last: dict = {}      # per-other last RCycle drawn (held during rematch race)
+    prev_status: str | None = None  # joiner: previous frame's raw game status (edge detect)
+    joiner_cd_target = 0.0          # joiner: monotonic deadline of its LOCAL countdown
 
     # Host referee state (owns the lifecycle locally; writes it to the game row).
     host_phase = "lobby"
@@ -210,15 +234,18 @@ def run(stdscr, db, sub, gid: str, pid: str, code: str, is_host: bool) -> None:
 
             players = game.get("players", [])
             status = game.get("status", "lobby")
-            phase = host_phase if is_host else status  # the phase I act on
-            # Joiner: start moving on the shared `startsAt` (like the host does
-            # locally), instead of waiting for the host's `status=playing` write to
-            # arrive over the network — otherwise "GO!" shows but you're frozen.
-            if not is_host and status == "countdown":
-                sa = game.get("startsAt")
-                if sa and netdb.now_ms() >= sa:
-                    phase = "playing"
             now = time.monotonic()
+            # The phase I act on. The host drives it locally (host_phase). The joiner
+            # follows the host's status but runs its OWN local countdown so it always
+            # sees a full 3-2-1 (the old code compared the wall-clock `startsAt`
+            # against the joiner's clock, so clock skew / slow propagation skipped the
+            # countdown and the race "just started").
+            if is_host:
+                phase = host_phase
+            else:
+                phase, joiner_cd_target = _joiner_phase(
+                    status, prev_status, now, joiner_cd_target)
+            prev_status = status
             tick_ms = game.get("tickMs") or SPEEDS[DEFAULT_SPEED]
             interval = tick_ms / 1000
 
@@ -420,7 +447,12 @@ def run(stdscr, db, sub, gid: str, pid: str, code: str, is_host: bool) -> None:
                     result_at = 0.0
                 splash = display == "finished" and now - result_at < RESULT_SPLASH
 
-                cd = _secs_left(host_starts_at if is_host else game.get("startsAt")) if phase == "countdown" else None
+                if phase != "countdown":
+                    cd = None
+                elif is_host:
+                    cd = _secs_left(host_starts_at)
+                else:  # joiner: count its own local timer, not the wall clock
+                    cd = max(0, math.ceil(joiner_cd_target - now))
                 # Flash the big GO! marquee for the first beat of the race.
                 if cd is None and display == "playing" and play_started and now - play_started < 0.8:
                     cd = 0

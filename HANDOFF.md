@@ -95,6 +95,7 @@ choose multiplayer; one creates, one joins with the code.
 | `build_play.py` | The bundler. |
 | `test_game.py` | 12 unit tests for the pure sim (collisions, reversal block, win/draw, spawns). |
 | `test_ai.py` | 14 unit tests for the campaign AI: primitives, minimax (incl. a pocket-death regression test), the no-suicide invariant for all 5 stages, ladder-strength duels. |
+| `test_tron.py` | 7 unit tests for `tron._joiner_phase` — the clock-skew-proof joiner countdown (incl. the "skips 3-2-1 under skew" regression). |
 | `instant.schema.ts` | Instant schema (TS; pushed via `instant-cli`). |
 | `instant.perms.ts` | Empty (we rely on the shared admin token; no perms needed). |
 | `SPEC.md` / `CAMPAIGN_SPEC.md` | Design docs. |
@@ -222,9 +223,16 @@ player's own published truth more, and interpolate (don't extrapolate) others."
   still *looks* alive means its death update is **in flight**, so we **hold** (don't flash
   the result early). This fixes a flicker caused by `status=finished` and `alive=false`
   arriving out of order (two separate writers).
-- **Start sync.** The joiner starts moving on the shared `startsAt` (it knows it from the
-  countdown), not on the host's `status=playing` write — otherwise "GO!" shows but you're
-  frozen for a network hop.
+- **Start sync (clock-skew-proof).** The joiner runs its OWN local countdown: the frame
+  it first sees `status == "countdown"` it starts a monotonic `COUNTDOWN_MS` timer
+  (`_joiner_phase`), counts 3-2-1 off that, and begins racing when the timer expires —
+  OR sooner if the host's `status=playing` actually lands first (never overrun the real
+  start). It does **not** compare the host's wall-clock `startsAt` against its own clock.
+  The old code did, so if the joiner's machine clock was ahead (or the countdown write
+  propagated slowly) `now_ms() >= startsAt` was already true on first sight and the joiner
+  skipped the countdown entirely — "the race just started" for the joiner while the host
+  saw 3-2-1. `startsAt` is still written but only the host reads it now. Covered by
+  `test_tron.py`.
 - **Dirty rendering.** The loop runs ~125 Hz (`RENDER_DT=0.008`) for responsive input but
   only redraws when a content signature changes (positions/trail-lengths/status/etc.), so
   the high loop rate stays cheap.
